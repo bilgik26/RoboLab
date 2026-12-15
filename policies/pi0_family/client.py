@@ -32,12 +32,29 @@ class Pi0DroidJointposClient(InferenceClient):
         open_loop_horizon: int | None = None,
         remote_uri: str | None = None,
         policy_variant: str = "pi05",
+        exterior_camera_key: str = "over_shoulder_left_camera",
     ) -> None:
+        """
+        Args:
+            exterior_camera_key: image_obs key to send as the server's
+                "exterior" image. Defaults to DROID/Kinova's over-the-shoulder
+                camera. Robots with a different single exterior view (e.g.
+                Google Robot's head_cam - see robolab/robots/google_robot.py)
+                pass their own key here.
+
+        Note on wrist_cam: robots with no wrist-mounted camera (Google Robot,
+        WidowX - see docs/available_robots.md) simply have no "wrist_cam" key
+        in image_obs. The server's DroidInputs transform has no way to mark
+        an image "absent" (image_mask is fixed server-side), so
+        _extract_observation sends an all-zero placeholder image in that
+        case - there is no way to omit it.
+        """
         super().__init__()
         if open_loop_horizon is None:
             open_loop_horizon = self.DEFAULT_HORIZONS.get(policy_variant, self.FALLBACK_HORIZON)
         self.open_loop_horizon = int(open_loop_horizon)
         self.policy_variant = policy_variant
+        self._exterior_camera_key = exterior_camera_key
         self._remote_uri = remote_uri
         self._remote_host = remote_host
         self._remote_port = remote_port
@@ -78,8 +95,13 @@ class Pi0DroidJointposClient(InferenceClient):
     # ---- required hooks -----------------------------------------------
 
     def _extract_observation(self, raw_obs: dict, *, env_id: int = 0) -> dict:
-        right_image = raw_obs["image_obs"]["over_shoulder_left_camera"][env_id].clone().detach().cpu().numpy()
-        wrist_image = raw_obs["image_obs"]["wrist_cam"][env_id].clone().detach().cpu().numpy()
+        right_image = raw_obs["image_obs"][self._exterior_camera_key][env_id].clone().detach().cpu().numpy()
+        wrist_key = raw_obs["image_obs"].get("wrist_cam")
+        if wrist_key is not None:
+            wrist_image = wrist_key[env_id].clone().detach().cpu().numpy()
+        else:
+            # No wrist camera on this robot (see __init__ docstring): masked placeholder.
+            wrist_image = np.zeros_like(right_image)
 
         robot_state = raw_obs["proprio_obs"]
         joint_position = robot_state["arm_joint_pos"][env_id].clone().detach().cpu().numpy()

@@ -9,6 +9,8 @@ This is the canonical list of robot embodiments that ship with RoboLab. For how 
 | <img src="../../docs/images/robots/droid.png" width="480"> | **DROID**<br>(Franka + Robotiq 2F-85)<br>`droid.py` | `single-arm` `fixed-base` `parallel-jaw` | joint position, absolute EE IK, relative EE IK | wrist |
 | <img src="../../docs/images/robots/franka.png" width="480"> | **Franka Panda**<br>`franka.py`, `franka_high_pd.py` | `single-arm` `fixed-base` `parallel-jaw` | joint position, absolute EE IK, relative EE IK | — |
 | <img src="../../docs/images/robots/kinova_gen3.png" width="480"> | **Kinova Gen3**<br>(Gen3 7-DoF + Robotiq 2F-85)<br>`kinova_gen3.py` | `single-arm` `fixed-base` `parallel-jaw` | joint position | wrist |
+| *(no rendered still yet)* | **Google Robot**<br>(SimplerEnv Fractal, 7-DoF + fixed mobile base)<br>`google_robot.py` | `single-arm` `fixed-base` `parallel-jaw` | absolute EE IK, relative EE IK | head (no wrist; optional synthetic wrist) |
+| *(no rendered still yet)* | **WidowX**<br>(SimplerEnv Bridge, Interbotix wx250s, 6-DoF)<br>`widowx.py` | `single-arm` `fixed-base` `parallel-jaw` | absolute EE IK, relative EE IK | none (optional synthetic wrist) |
 
 Gripper convention for all binary gripper actions: a scalar per gripper, `> 0.5` closes, `≤ 0.5` opens.
 Quaternions are `(w, x, y, z)`; absolute IK targets are expressed in the robot root frame, translations in meters.
@@ -97,6 +99,83 @@ from robolab.robots.kinova_gen3 import (
 
 Actuator gains are simulation defaults, not measured from hardware — this is a functional
 simulation model rather than a calibrated digital twin.
+
+## Google Robot (SimplerEnv Fractal, 7-DoF + fixed mobile base)
+
+`tags: single-arm · fixed-base · parallel-jaw · head-cam · gravity-disabled`
+
+A 7-DoF arm on a fixed mobile base with a 2-finger gripper, converted from SimplerEnv's
+`googlerobot_description` URDF (see `assets/robots/google_robot/README.md` for provenance and the
+asset-conversion diagnosis in `docs/available_robots.md`). Only an EE-pose action space is
+registered — no pi0.5/Cosmos3 checkpoint targets this embodiment's action space, so there is no
+joint-position checkpoint to match (see `docs/available_robots.md` §5).
+
+The real robot has one fixed head camera and no wrist camera. `head_cam` carries that view;
+`wrist_cam` is an optional RoboLab-added synthetic camera near the gripper, not present on the real
+robot, selected via `camera_presets.WITH_SYNTHETIC_WRIST`.
+
+| Action config | Layout | Dim |
+|---------------|--------|-----|
+| `GoogleRobotIKActionCfg` | absolute EE pose `(x, y, z, qw, qx, qy, qz)` + binary gripper | 8 |
+| `GoogleRobotRelIKActionCfg` | relative EE pose `(dx, dy, dz, droll, dpitch, dyaw)` + binary gripper | 7 |
+
+- **Config classes:** `GoogleRobotCfg` (robot + head camera + optional wrist camera + EE frame transformer),
+  `HeadCameraCfg` / `WristCameraCfg` (expose the cameras to image observations)
+- **Proprioception:** `ProprioceptionObservationCfg` — arm joint positions, gripper open fraction,
+  EE pose at the recovered TCP frame (`eef_pos`/`eef_quat`)
+- **Contact gripper:** `{"left": ...link_finger_left, "right": ...link_finger_right, "gripper": ["left", "right"]}`
+- **Registrations:** `robolab/registrations/google_robot/` (EE-pose)
+
+```python
+from robolab.robots.google_robot import (
+    GoogleRobotCfg,
+    GoogleRobotIKActionCfg,
+    ProprioceptionObservationCfg,
+    contact_gripper,
+)
+```
+
+Actuator gains are simulation defaults, not measured from hardware. The head camera's mount
+transform comes from the source URDF; the synthetic wrist camera's orientation has not been
+verified by rendering a frame.
+
+## WidowX (SimplerEnv Bridge, Interbotix wx250s, 6-DoF)
+
+`tags: single-arm · fixed-base · parallel-jaw · gravity-disabled`
+
+A 6-DoF Interbotix wx250s arm with a 2-finger gripper, converted from SimplerEnv's
+`widowx_description` URDF (see `assets/robots/widowx/README.md` for provenance). No pi0.5/Cosmos3
+checkpoint targets this embodiment's action space, and the arm's 6 DoF never matched DROID's 7 in
+the first place — only an EE-pose action space is registered (see `docs/available_robots.md` §5).
+
+The real Bridge setup has no onboard camera at all — only external, fixed cameras. The scene-mounted
+`OverShoulderLeftCameraCfg`/`OverShoulderRightCameraCfg` (same classes DROID/Kinova use) cover that
+role unchanged. `wrist_cam` is an optional RoboLab-added synthetic camera near the gripper, not
+present on the real robot, selected via `camera_presets.WITH_SYNTHETIC_WRIST`.
+
+| Action config | Layout | Dim |
+|---------------|--------|-----|
+| `WidowXIKActionCfg` | absolute EE pose `(x, y, z, qw, qx, qy, qz)` + binary gripper | 8 |
+| `WidowXRelIKActionCfg` | relative EE pose `(dx, dy, dz, droll, dpitch, dyaw)` + binary gripper | 7 |
+
+- **Config classes:** `WidowXCfg` (robot + optional wrist camera + EE frame transformer),
+  `WristCameraCfg` (exposes the optional wrist camera to image observations)
+- **Proprioception:** `ProprioceptionObservationCfg` — arm joint positions, gripper open fraction,
+  EE pose at the recovered TCP frame (`eef_pos`/`eef_quat`)
+- **Contact gripper:** `{"left": ...left_finger_link, "right": ...right_finger_link, "gripper": ["left", "right"]}`
+- **Registrations:** `robolab/registrations/widowx/` (EE-pose)
+
+```python
+from robolab.robots.widowx import (
+    WidowXCfg,
+    WidowXIKActionCfg,
+    ProprioceptionObservationCfg,
+    contact_gripper,
+)
+```
+
+Actuator gains are simulation defaults, not measured from hardware. The synthetic wrist camera's
+orientation has not been verified by rendering a frame.
 
 ---
 

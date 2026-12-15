@@ -87,6 +87,54 @@ class OverShoulderRightCameraCfg:
 
 
 @configclass
+class WidowXThirdPersonCameraCfg:
+    """WidowX exterior camera, matching SimplerEnv's WidowXDefaultConfig.cameras
+    "3rd_view_camera" ("the camera used for real evaluation" - see
+    ManiSkill2_real2sim/mani_skill2_real2sim/agents/configs/widowx/defaults.py).
+
+    Position is ``p=[0.0, -0.16, 0.36]`` relative to WidowX's ``base_link`` in
+    SimplerEnv; WidowX's root sits at the env origin with identity rotation
+    (docs/frames.md: root == env-local for Franka-family-pattern robots, which
+    WidowX follows here), so that value is used directly as this scene camera's
+    env-local position.
+
+    Orientation is SimplerEnv's ``look_at(eye=[0,0,0], target=[1,0.553,-1.085],
+    up=(0,0,1))``, which builds a rotation matrix in SAPIEN's camera convention
+    (forward, right, up) = (x, -y, z) from columns [forward, left, up]. Converted
+    to IsaacLab's "opengl" convention (forward, right, up) = (-z, x, y) via
+    columns [right, up, backward] = [-left, up, -forward] (det=+1, confirmed);
+    the resulting quaternion is (0.791470, 0.339913, -0.200454, -0.466746) -
+    verified by rotating the local axes back through it and matching forward/
+    right/up exactly.
+
+    Resolution and intrinsics match SimplerEnv's real-camera calibration
+    (Logitech C920): ``intrinsic=[[623.588,0,319.501],[0,623.588,239.545],[0,0,1]]``
+    at 640x480. horizontal_aperture is kept at the RoboLab-standard 5.376mm;
+    focal_length=5.2381mm (623.588*5.376/640) and vertical_aperture=4.032mm
+    (5.376*480/640) reproduce fx=fy=623.588px exactly. The principal point
+    (319.501, 239.545) is sub-pixel off center (320, 240) and treated as
+    centered, matching how the other cameras in this module are defined.
+    """
+    over_shoulder_left_camera = TiledCameraCfg(
+        prim_path="{ENV_REGEX_NS}/over_shoulder_left_camera",
+        height=480,
+        width=640,
+        data_types=["rgb"],
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=5.2381,
+            focus_distance=28.0,
+            horizontal_aperture=5.376,
+            vertical_aperture=4.032,
+        ),
+        offset=TiledCameraCfg.OffsetCfg(
+            pos=(0.0, -0.16, 0.36),
+            rot=(0.791470, 0.339913, -0.200454, -0.466746),
+            convention="opengl",
+        ),
+    )
+
+
+@configclass
 class HeadCameraCfg:
     """Front-facing overhead camera, simulating an operator's head/eye view.
 

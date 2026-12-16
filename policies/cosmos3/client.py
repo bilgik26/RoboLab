@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+from typing import Literal
+
 import numpy as np
 import torch
 import torch.nn.functional as F
 
 from openpi_client import image_tools, websocket_client_policy
+from scipy.spatial.transform import Rotation
 
 from robolab.eval.base_client import InferenceClient
 
@@ -20,11 +23,43 @@ class Cosmos3Client(InferenceClient):
     IMAGE_H = 360
     OPEN_LOOP_HORIZON = 32
 
-    def __init__(self, remote_host: str = "localhost", remote_port: int = 8000):
-        """ """
+    def __init__(
+        self,
+        remote_host: str = "localhost",
+        remote_port: int = 8000,
+        left_camera_key: str = "over_shoulder_left_camera",
+        right_camera_key: str = "over_shoulder_right_camera",
+        action_space: Literal["joint_pos", "midtrain"] = "joint_pos",
+        eef_rot_offset: tuple[float, float, float, float] | None = None,
+    ):
+        """
+        Args:
+            left_camera_key: image_obs key of the first exterior view. Robots
+                with a single exterior view under another name (Google Robot's
+                head_cam) pass their own key here.
+            right_camera_key: image_obs key of the second exterior view.
+            action_space: Must match the server's ``--action-space``.
+                "joint_pos" sends arm joint positions and gets 7 joint targets
+                + gripper. "midtrain" sends the end-effector pose and gets
+                absolute end-effector poses + gripper, for envs registered
+                with an absolute IK action ``(x, y, z, qw, qx, qy, qz, gripper)``.
+            eef_rot_offset: "midtrain" only. Rotation (w, x, y, z) of the
+                observed eef_frame in the body that the IK action controls, for
+                robots whose action body is not eef_frame itself (DROID, see
+                DroidIKActionCfg). None: the two frames coincide.
+
+        The wrist and right views are optional: a robot without one (Google
+        Robot and WidowX have no wrist camera and one exterior view - see
+        docs/available_robots.md) has no such key in image_obs, and that part of
+        the composed frame is sent as zeros.
+        """
         super().__init__()
         self._remote_host = remote_host
         self._remote_port = remote_port
+        self._left_camera_key = left_camera_key
+        self._right_camera_key = right_camera_key
+        self._action_space = action_space
+        self._eef_rot_offset = eef_rot_offset
 
         self._image_w = self.IMAGE_W
         self._image_h = self.IMAGE_H
@@ -66,25 +101,31 @@ class Cosmos3Client(InferenceClient):
                 self._chunks.clear()
                 self._counters.clear()
 
+    def _image_or_zeros(self, image_obs: dict, key: str, env_id: int) -> np.ndarray:
+        """Return the resized view, or zeros if this robot has no such camera."""
+        if key not in image_obs:
+            return np.zeros((self._image_h, self._image_w, 3), dtype=np.uint8)
+        return image_tools.resize_with_pad(image_obs[key][env_id].cpu().numpy(), self._image_h, self._image_w)
+
     def _extract_observation(self, raw_obs: dict, *, env_id: int = 0) -> dict:
         """ """
-        left_image = raw_obs["image_obs"]["over_shoulder_left_camera"][env_id].cpu().numpy()
+        image_obs = raw_obs["image_obs"]
+        left_image = image_obs[self._left_camera_key][env_id].cpu().numpy()
         left_image = image_tools.resize_with_pad(left_image, self._image_h, self._image_w)
-        right_image = raw_obs["image_obs"]["over_shoulder_right_camera"][env_id].cpu().numpy()
-        right_image = image_tools.resize_with_pad(right_image, self._image_h, self._image_w)
-        wrist_image = raw_obs["image_obs"]["wrist_cam"][env_id].cpu().numpy()
-        wrist_image = image_tools.resize_with_pad(wrist_image, self._image_h, self._image_w)
 
-        joint_position = raw_obs["proprio_obs"]["arm_joint_pos"][env_id].cpu().numpy()
-        gripper_position = raw_obs["proprio_obs"]["gripper_pos"][env_id].cpu().numpy()
-
-        return {
+        proprio_obs = raw_obs["proprio_obs"]
+        extracted = {
             "left_image": left_image,
-            "right_image": right_image,
-            "wrist_image": wrist_image,
-            "joint_position": joint_position,
-            "gripper_position": gripper_position,
+            "right_image": self._image_or_zeros(image_obs, self._right_camera_key, env_id),
+            "wrist_image": self._image_or_zeros(image_obs, "wrist_cam", env_id),
+            "gripper_position": proprio_obs["gripper_pos"][env_id].cpu().numpy(),
         }
+        if self._action_space == "midtrain":
+            extracted["eef_pos"] = proprio_obs["eef_pos"][env_id].cpu().numpy()
+            extracted["eef_quat"] = proprio_obs["eef_quat"][env_id].cpu().numpy()
+        else:
+            extracted["joint_position"] = proprio_obs["arm_joint_pos"][env_id].cpu().numpy()
+        return extracted
 
     def _pack_request(self, extracted_obs: dict, instruction: str) -> dict:
         """ """
@@ -99,12 +140,18 @@ class Cosmos3Client(InferenceClient):
         right = right.squeeze(0).permute(1, 2, 0).numpy().astype(wrist.dtype)
         image = np.concatenate((wrist, np.concatenate((left, right), axis=1)))
 
-        return {
+        request = {
             "observation/image": image,
-            "observation/joint_position": extracted_obs["joint_position"],
             "observation/gripper_position": extracted_obs["gripper_position"],
             "prompt": instruction,
         }
+        if self._action_space == "midtrain":
+            request["observation/eef_pos"] = extracted_obs["eef_pos"]
+            # RoboLab quaternions are (w, x, y, z); the server wants (x, y, z, w).
+            request["observation/eef_quat"] = extracted_obs["eef_quat"][[1, 2, 3, 0]]
+        else:
+            request["observation/joint_position"] = extracted_obs["joint_position"]
+        return request
 
     def _query_server(self, request: dict) -> dict:
         """ """
@@ -112,7 +159,16 @@ class Cosmos3Client(InferenceClient):
 
     def _unpack_response(self, response: dict) -> np.ndarray:
         """ """
-        return np.asarray(response["action"])
+        action = np.asarray(response["action"])
+        if self._action_space != "midtrain":
+            return action
+        # [T, 8]: pos(3) + quat_xyzw(4) + gripper(1), absolute poses of eef_frame.
+        rotation = Rotation.from_quat(action[..., 3:7])
+        if self._eef_rot_offset is not None:
+            w, x, y, z = self._eef_rot_offset
+            rotation = rotation * Rotation.from_quat([x, y, z, w]).inv()
+        quat_wxyz = rotation.as_quat()[..., [3, 0, 1, 2]].astype(action.dtype)
+        return np.concatenate([action[..., :3], quat_wxyz, action[..., 7:]], axis=-1)
 
     def _postprocess_chunk(self, chunk: np.ndarray) -> np.ndarray:
         """ """
